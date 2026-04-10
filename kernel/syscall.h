@@ -22,7 +22,9 @@
 #define SYS_close  21
 
 // System calls for labs
-#define SYS_ntas   22
+#define SYS_ntas  22
 #define SYS_crash  23
 #define SYS_mount  24
 #define SYS_umount 25
+#define SYS_trace 26
+#define SYS_sysinfo 27
