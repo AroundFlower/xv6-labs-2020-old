@@ -47,8 +47,19 @@ sys_sbrk(void)
   if(argint(0, &n) < 0)
     return -1;
   addr = myproc()->sz;
-  if(growproc(n) < 0)
-    return -1;
+
+  struct proc* p = myproc();
+
+  if(n > 0){
+    p->sz += n;  // 延迟分配：只增加sz，不实际分配物理页面
+  } else if(n < 0){
+    // 延迟分配：缩小内存时，只减小sz
+    // 不需要调用uvmdealloc，因为那些页面可能从未被映射过
+    uint64 oldsz = p->sz;
+    p->sz = uvmdealloc(p->pagetable, oldsz, oldsz + n);
+  } else {
+    // n == 0，什么都不做
+  }
   return addr;
 }
 

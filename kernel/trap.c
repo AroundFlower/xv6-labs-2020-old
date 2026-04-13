@@ -67,6 +67,37 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+  } else if(r_scause() == 13 || r_scause() == 15){
+    // 页面错误：13=加载页面错误，15=存储页面错误
+    // stval寄存器保存了造成错误的虚拟地址
+    uint64 va = r_stval();
+    // 将va向下对齐到页面边界
+    va = PGROUNDDOWN(va);
+    
+    // 检查地址是否合法：
+    // 1. 如果va >= p->sz，说明访问了从未分配的地址，终止进程
+    // 2. 如果va < PGSIZE（用户栈下面的无效页面），终止进程
+    if(va >= p->sz || va < PGSIZE){
+      printf("usertrap: page fault on invalid address %p (p->sz=%p)\n", va, p->sz);
+      p->killed = 1;
+    } else {
+      // 分配一个物理页面
+      char *mem = kalloc();
+      if(mem == 0){
+        printf("usertrap: out of memory\n");
+        p->killed = 1;
+      } else {
+        // 清零新分配的页面
+        memset(mem, 0, PGSIZE);
+        // 将物理页面映射到虚拟地址
+        // 权限：可读、可写、可执行、用户可访问
+        if(mappages(p->pagetable, va, PGSIZE, (uint64)mem, PTE_W|PTE_X|PTE_R|PTE_U) != 0){
+          printf("usertrap: mappages failed\n");
+          kfree(mem);
+          p->killed = 1;
+        }
+      }
+    }
   } else {
     printf("usertrap(): unexpected scause %p pid=%d\n", r_scause(), p->pid);
     printf("            sepc=%p stval=%p\n", r_sepc(), r_stval());

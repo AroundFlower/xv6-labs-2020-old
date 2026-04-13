@@ -666,6 +666,34 @@ either_copyin(void *dst, int user_src, uint64 src, uint64 len)
   }
 }
 
+// Allocate a physical page for user virtual address va
+// if it is in the valid range (below p->sz).
+// This is used by copyin/copyout to handle lazy allocation.
+// Returns 0 on success, -1 on failure.
+int
+lazy_alloc_page(pagetable_t pagetable, uint64 va, uint64 p_sz)
+{
+  if(va >= p_sz)
+    return -1;
+  
+  va = PGROUNDDOWN(va);
+  
+  // Allocate a physical page
+  char *mem = kalloc();
+  if(mem == 0)
+    return -1;
+  
+  memset(mem, 0, PGSIZE);
+  
+  // Map the page
+  if(mappages(pagetable, va, PGSIZE, (uint64)mem, PTE_W|PTE_X|PTE_R|PTE_U) != 0){
+    kfree(mem);
+    return -1;
+  }
+  
+  return 0;
+}
+
 // Print a process listing to console.  For debugging.
 // Runs when user types ^P on console.
 // No lock to avoid wedging a stuck machine further.
