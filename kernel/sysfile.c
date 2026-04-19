@@ -15,6 +15,8 @@
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
+#include "memlayout.h"
+#include "fcntl.h"
 
 // Fetch the nth word-sized system call argument as a file descriptor
 // and return both the descriptor and the corresponding struct file.
@@ -484,3 +486,131 @@ sys_pipe(void)
   }
   return 0;
 }
+
+uint64 sys_mmap(void) {
+  uint64 sz,addr,offset;
+  int  prot, flags, fd;
+  
+  struct file *f;
+
+  if(argaddr(0, &addr) < 0 || argaddr(1, &sz) < 0 || argint(2, &prot) < 0 ||
+     argint(3, &flags) < 0 || argfd(4, &fd,&f) < 0 || argaddr(5, &offset) < 0)
+    return -1;
+
+  if((!f->readable && (prot & (PROT_READ))) 
+  || (!f->writable && (prot & PROT_WRITE) && !(flags & MAP_PRIVATE)))
+    return -1;
+
+  sz = PGROUNDUP(sz);
+
+  struct proc *p = myproc();
+  struct vma *v = 0;
+  uint64 vaend = MMAPEND;
+
+  for (int i = 0; i < NVMAS ; i++){
+    struct vma *cur = &p->vmas[i];
+    if (cur->valid == 0){
+      if (v == 0)
+        v = cur;
+    } else if (cur->vastart < vaend){
+      vaend = PGROUNDDOWN(cur->vastart);
+    }
+  }
+
+  if (v == 0 || vaend - addr < sz)
+    panic("sys_mmap: no vma");
+
+  v -> vastart = vaend - sz;
+  v -> sz = sz;
+  v -> f = f;
+  v -> prot = prot;
+  v -> flags = flags;
+  v -> offset = offset;
+  v -> valid = 1;
+
+  filedup(f);
+  
+  return v -> vastart;
+}
+
+struct vma *findvma(struct proc *p, uint64 addr){
+  for (int i = 0; i < NVMAS ; i++){
+    struct vma *cur = &p->vmas[i];
+    if (cur->valid && cur->vastart <= addr && addr < cur->vastart + cur->sz)
+      return cur;
+  }
+  return 0;
+}
+
+int vmatrylazytouch(uint64 addr){
+  struct proc *p = myproc();
+  struct vma *v = findvma(p, addr);
+  if (v == 0)
+    return 0;
+  
+  void *pa = kalloc();
+  if (pa == 0) 
+    panic("vmatrylazytouch: kalloc failed");
+
+  memset(pa, 0, PGSIZE);
+
+  begin_op();
+  ilock(v->f->ip);
+  readi(v->f->ip, 0, (uint64)pa, v->offset + (addr - v->vastart), PGSIZE);
+  iunlock(v->f->ip);
+  end_op();
+
+  int perm = PTE_U;
+  if (v->prot & PROT_READ)
+    perm |= PTE_R;
+  if (v->prot & PROT_WRITE)   
+    perm |= PTE_W;
+  if (v->prot & PROT_EXEC)
+    perm |= PTE_X;  
+  
+  if(mappages(p->pagetable, addr, PGSIZE, (uint64)pa, perm) < 0)
+    panic("vmatrylazytouch: mappages failed");
+
+  return 1;
+}
+
+uint64
+sys_munmap(void){
+  uint64 addr;
+  int length;
+
+  if(argaddr(0, &addr) < 0 || argint(1, &length) < 0|| length <= 0)
+    return -1;
+
+  struct proc *p = myproc();
+  struct vma *v = findvma(p, addr);
+  if (v == 0 )
+    return -1;
+  
+  if(addr>v->vastart && addr+length < v->vastart + v->sz)
+    return -1;
+
+  uint64 addr_aligned = addr;
+  if(addr > v->vastart)
+    addr_aligned = PGROUNDUP(addr);
+  
+  int nunmap = length - (addr_aligned - addr);
+  if(nunmap <0)
+    nunmap = 0;
+
+  vmaunmap(p->pagetable, addr_aligned, nunmap,v);
+  
+  if(addr <= v->vastart&&addr + length >v->vastart){
+    v -> offset+=addr + length - v->vastart;
+    v -> vastart = addr + length;
+  }
+  v->sz = v->sz - length;
+  if(v->sz <= 0){
+    v->valid = 0;
+    fileclose(v->f);
+  }
+  return 0;
+}
+  
+  
+
